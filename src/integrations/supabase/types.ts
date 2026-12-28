@@ -55,6 +55,7 @@ export type Database = {
           id: string
           notes: string | null
           photo_url: string | null
+          session_count: number
           status: string | null
           student_id: string
           teacher_id: string
@@ -67,6 +68,7 @@ export type Database = {
           id?: string
           notes?: string | null
           photo_url?: string | null
+          session_count?: number
           status?: string | null
           student_id: string
           teacher_id: string
@@ -79,6 +81,7 @@ export type Database = {
           id?: string
           notes?: string | null
           photo_url?: string | null
+          session_count?: number
           status?: string | null
           student_id?: string
           teacher_id?: string
