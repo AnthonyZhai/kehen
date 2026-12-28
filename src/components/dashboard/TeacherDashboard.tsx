@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Camera, Check, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
-import { endOfMonth, format, getDay } from 'date-fns';
+import { endOfMonth, format, getDay, getHours } from 'date-fns';
 import { cn } from '@/lib/utils';
 import { trackTeacherCheckinClick } from '@/lib/analytics';
 import { Input } from '@/components/ui/input';
