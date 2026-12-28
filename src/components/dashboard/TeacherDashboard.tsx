@@ -5,12 +5,12 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Camera, Check, ArrowLeft } from 'lucide-react';
+import { Camera, Check, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
-import { format, getDay, getHours, getMinutes } from 'date-fns';
-import { zhCN } from 'date-fns/locale';
+import { endOfMonth, format, getDay } from 'date-fns';
 import { cn } from '@/lib/utils';
 import { trackTeacherCheckinClick } from '@/lib/analytics';
+import { Input } from '@/components/ui/input';
 
 interface Student {
   id: string;
@@ -27,6 +27,42 @@ interface ClassInfo {
   default_hours: number;
 }
 
+interface AttendanceCount {
+  attendance_count: number;
+  batch_count: number;
+}
+
+// 计算默认学期起止日期：9月-次年2月底、3月-8月31日
+function getDefaultSemesterRange(date: Date = new Date()): { start: string; end: string } {
+  const year = date.getFullYear();
+  const month = date.getMonth(); // 0-11
+  if (month >= 8) {
+    return {
+      start: `${year}-09-01`,
+      end: format(endOfMonth(new Date(year + 1, 1, 1)), 'yyyy-MM-dd'),
+    };
+  }
+  if (month <= 1) {
+    return {
+      start: `${year - 1}-09-01`,
+      end: format(endOfMonth(new Date(year, 1, 1)), 'yyyy-MM-dd'),
+    };
+  }
+  return {
+    start: `${year}-03-01`,
+    end: `${year}-08-31`,
+  };
+}
+
+// 按本地时区将 YYYY-MM-DD 转为当天开始/结束的 ISO 时间戳
+function toLocalBoundaryISO(dateStr: string, endOfDay: boolean): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = endOfDay
+    ? new Date(y, m - 1, d, 23, 59, 59, 999)
+    : new Date(y, m - 1, d, 0, 0, 0, 0);
+  return dt.toISOString();
+}
+
 export default function TeacherDashboard() {
   const { profile } = useAuth();
   const queryClient = useQueryClient();
@@ -35,6 +71,8 @@ export default function TeacherDashboard() {
   const [checkedStudents, setCheckedStudents] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
+  const defaultRange = useMemo(() => getDefaultSemesterRange(), []);
+  const [dateRange, setDateRange] = useState(defaultRange);
 
   // 获取班级列表
   const { data: classes = [] } = useQuery({
@@ -77,6 +115,33 @@ export default function TeacherDashboard() {
     }
     return allStudents.filter(s => s.class_id === selectedClassId);
   }, [allStudents, selectedClassId]);
+
+  const studentIds = useMemo(() => students.map(s => s.id), [students]);
+  const isValidDateRange = Boolean(dateRange.start && dateRange.end && dateRange.start <= dateRange.end);
+
+  // 通过 RPC 统计所选日期范围内的上课次数（含代课/转班前记录与集中消课，不含调班补差额）
+  const { data: attendanceMap = new Map<string, AttendanceCount>(), isFetching: countsLoading } = useQuery({
+    queryKey: ['teacher-attendance-counts', studentIds, dateRange.start, dateRange.end],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('get_student_attendance_counts', {
+        p_student_ids: studentIds,
+        p_start: toLocalBoundaryISO(dateRange.start, false),
+        p_end: toLocalBoundaryISO(dateRange.end, true),
+      });
+      if (error) throw error;
+      const map = new Map<string, AttendanceCount>();
+      for (const row of data || []) {
+        map.set(row.student_id, {
+          attendance_count: Number(row.attendance_count) || 0,
+          batch_count: Number(row.batch_count) || 0,
+        });
+      }
+      return map;
+    },
+    enabled: !!profile?.id && studentIds.length > 0 && isValidDateRange,
+  });
+
+  const isDefaultRange = dateRange.start === defaultRange.start && dateRange.end === defaultRange.end;
 
   // 自动选择当前时间的班级
   useEffect(() => {
@@ -249,7 +314,8 @@ export default function TeacherDashboard() {
     },
     onSuccess: () => {
       toast.success(`成功为 ${checkedStudents.size} 位学生签到`);
-      queryClient.invalidateQueries({ queryKey: ['students'] });
+      queryClient.invalidateQueries({ queryKey: ['teacher-students'] });
+      queryClient.invalidateQueries({ queryKey: ['teacher-attendance-counts'] });
       resetState();
     },
     onError: (error: Error) => {
@@ -339,7 +405,7 @@ export default function TeacherDashboard() {
       <div className="w-full max-w-md">
         <Card>
           <CardContent className="p-4">
-            <div className="flex justify-between items-center mb-4">
+            <div className="flex justify-between items-center mb-3">
               <h3 className="text-sm font-medium text-muted-foreground">
                 选择已到学生名片：
               </h3>
@@ -358,27 +424,86 @@ export default function TeacherDashboard() {
               </Button>
             </div>
 
-            <div className="flex flex-wrap gap-3 max-h-64 overflow-y-auto p-1">
+            <div className="mb-4 rounded-lg bg-muted/40 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  统计区间{isDefaultRange ? '（本学期）' : '（自定义）'}
+                </span>
+                {!isDefaultRange && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs text-primary"
+                    onClick={() => setDateRange(defaultRange)}
+                  >
+                    <RotateCcw className="w-3 h-3 mr-1" />
+                    重置本学期
+                  </Button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="date"
+                  value={dateRange.start}
+                  max={dateRange.end || undefined}
+                  onChange={(e) => setDateRange(prev => ({ ...prev, start: e.target.value }))}
+                  className="h-8 text-xs bg-background"
+                />
+                <span className="text-xs text-muted-foreground shrink-0">至</span>
+                <Input
+                  type="date"
+                  value={dateRange.end}
+                  min={dateRange.start || undefined}
+                  onChange={(e) => setDateRange(prev => ({ ...prev, end: e.target.value }))}
+                  className="h-8 text-xs bg-background"
+                />
+              </div>
+              {!isValidDateRange && (
+                <p className="text-[11px] text-destructive">开始日期不能晚于结束日期</p>
+              )}
+              <p className="text-[11px] text-muted-foreground">
+                姓名后数字为区间内上课次数（含集中消课，不含调班补差）
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 max-h-64 overflow-y-auto p-1">
               {students.length === 0 && (
                 <div className="w-full text-center py-4 text-muted-foreground text-sm">此班级暂无学生</div>
               )}
               {students.map((student) => {
                 const isChecked = checkedStudents.has(student.id);
+                const stats = attendanceMap.get(student.id);
+                const count = stats?.attendance_count ?? 0;
+                const batchCount = stats?.batch_count ?? 0;
+                const tooltip = countsLoading
+                  ? '统计加载中...'
+                  : `${student.name}：该区间上课 ${count} 次${batchCount > 0 ? `（含集中消课 ${batchCount} 次）` : ''}`;
                 return (
                   <button
                     key={student.id}
                     onClick={() => toggleStudent(student.id)}
+                    title={tooltip}
                     className={cn(
-                      'relative w-14 h-14 rounded-full flex items-center justify-center text-sm font-medium transition-all',
+                      'relative h-11 px-3.5 rounded-full flex items-center justify-center gap-1 text-sm font-medium transition-all',
                       isChecked
                         ? 'bg-green-500 text-white shadow-lg shadow-green-500/30 ring-2 ring-green-500 ring-offset-2'
-                        : 'bg-muted text-muted-foreground hover:bg-muted/80'
+                        : 'bg-muted text-foreground hover:bg-muted/80'
                     )}
                   >
-                    {student.name.slice(0, 2)}
+                    <span>{student.name.slice(0, 2)}</span>
+                    <span
+                      className={cn(
+                        'text-[10px] leading-none font-semibold px-1 py-0.5 rounded-full tabular-nums',
+                        isChecked
+                          ? 'bg-white/25 text-white'
+                          : 'bg-background/80 text-muted-foreground'
+                      )}
+                    >
+                      {countsLoading ? '·' : count}
+                    </span>
                     {isChecked && (
-                      <div className="absolute -top-1 -right-1 w-5 h-5 bg-white rounded-full flex items-center justify-center shadow">
-                        <Check className="w-3 h-3 text-green-500" />
+                      <div className="absolute -top-1 -right-1 w-4 h-4 bg-white rounded-full flex items-center justify-center shadow">
+                        <Check className="w-2.5 h-2.5 text-green-500" />
                       </div>
                     )}
                   </button>

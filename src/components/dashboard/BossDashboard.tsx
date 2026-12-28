@@ -42,6 +42,8 @@ interface ClassRecord {
   class_date: string;
   hours_consumed: number;
   photo_url: string | null;
+  status?: string | null;
+  notes?: string | null;
   students: { name: string; class_name: string };
   profiles: { full_name: string };
 }
@@ -132,8 +134,9 @@ export default function BossDashboard() {
   const [manualDeductSearch, setManualDeductSearch] = useState('');
   const [manualDeductForm, setManualDeductForm] = useState({
     studentId: '',
+    deductType: 'manual_deduct' as 'manual_deduct' | 'batch_deduct',
     hoursToDeduct: '',
-    deductDate: new Date().toISOString().slice(0, 16),
+    deductDate: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
     notes: '',
   });
 
@@ -996,16 +999,24 @@ export default function BossDashboard() {
         class_date: new Date(manualDeductForm.deductDate).toISOString(),
         hours_consumed: hours,
         notes: manualDeductForm.notes.trim(),
-        status: 'manual_deduct',
+        status: manualDeductForm.deductType,
       });
       if (error) throw error;
 
       const student = allStudents.find(s => s.id === manualDeductForm.studentId);
-      toast.success(`已手动扣除「${student?.name}」${hours} 课时`);
+      const typeLabel = manualDeductForm.deductType === 'batch_deduct' ? '集中消课' : '调班补差';
+      toast.success(`已为「${student?.name}」记录${typeLabel} ${hours} 课时`);
       setManualDeductOpen(false);
-      setManualDeductForm({ studentId: '', hoursToDeduct: '', deductDate: new Date().toISOString().slice(0, 16), notes: '' });
+      setManualDeductForm({
+        studentId: '',
+        deductType: 'manual_deduct',
+        hoursToDeduct: '',
+        deductDate: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+        notes: '',
+      });
       queryClient.invalidateQueries({ queryKey: ['all-records'] });
       queryClient.invalidateQueries({ queryKey: ['all-students'] });
+      queryClient.invalidateQueries({ queryKey: ['teacher-attendance-counts'] });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '操作失败');
     } finally { setSubmitting(false); }
@@ -1077,9 +1088,9 @@ export default function BossDashboard() {
               <p className="text-xs text-blue-800"><span className="font-medium">步骤：</span>「课时统计」 Tab → 找到学生 → 点击「<span className="font-semibold">续费</span>」按钮</p>
             </div>
             <div className="rounded-lg bg-white border border-orange-100 px-4 py-3 space-y-1.5">
-              <p className="font-medium text-orange-700">🔄 课程转换额外扣课时</p>
-              <p className="text-xs text-muted-foreground">旧课程转入新课程存在汇率差异时使用。</p>
-              <p className="text-xs text-orange-800"><span className="font-medium">步骤：</span>「签到记录」 Tab → 点击「<span className="font-semibold">手动扣课时</span>」 → 选学生 / 填扣除课时数 / 必填备注</p>
+              <p className="font-medium text-orange-700">🔄 调班补差 / 集中消课</p>
+              <p className="text-xs text-muted-foreground">调班补差额（不计入教师端次数）或假期集中消课（计入教师端次数）。</p>
+              <p className="text-xs text-orange-800"><span className="font-medium">步骤：</span>「签到记录」 Tab → 点击「<span className="font-semibold">手动扣课时</span>」 → 选择扣课类型 / 学生 / 课时 / 必填备注</p>
             </div>
           </div>
         </div>
@@ -1569,7 +1580,13 @@ export default function BossDashboard() {
                       variant="outline"
                       className="text-xs sm:text-sm border-orange-300 text-orange-700 hover:bg-orange-50"
                       onClick={() => {
-                        setManualDeductForm({ studentId: '', hoursToDeduct: '', deductDate: new Date().toISOString().slice(0, 16), notes: '' });
+                        setManualDeductForm({
+                          studentId: '',
+                          deductType: 'manual_deduct',
+                          hoursToDeduct: '',
+                          deductDate: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
+                          notes: '',
+                        });
                         setManualDeductSearch('');
                         setManualDeductOpen(true);
                       }}
@@ -1650,11 +1667,14 @@ export default function BossDashboard() {
                       )}
                     </p>
                     {recordSearch && totalRecords > 0 && (() => {
-                      const manualCount = records.filter(r => (r as any).status === 'manual_deduct').length;
-                      const normalCount = totalRecords - manualCount;
-                      return manualCount > 0 ? (
+                      const manualCount = records.filter(r => r.status === 'manual_deduct').length;
+                      const batchCount = records.filter(r => r.status === 'batch_deduct').length;
+                      const normalCount = records.length - manualCount - batchCount;
+                      return (manualCount > 0 || batchCount > 0) ? (
                         <p className="text-xs text-muted-foreground">
-                          常规签到 <span className="font-medium text-foreground">{normalCount}</span> 节 · 手动扣 <span className="font-medium text-orange-600">{manualCount}</span> 条
+                          本页：常规签到 <span className="font-medium text-foreground">{normalCount}</span> 条
+                          {batchCount > 0 && <> · 集中消课 <span className="font-medium text-indigo-600">{batchCount}</span> 条</>}
+                          {manualCount > 0 && <> · 调班补差 <span className="font-medium text-orange-600">{manualCount}</span> 条</>}
                         </p>
                       ) : null;
                     })()}
@@ -1695,23 +1715,35 @@ export default function BossDashboard() {
                               <TableCell className="font-medium">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   {r.students.name}
-                                  {(r as any).status === 'manual_deduct' && (
-                                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-orange-400 text-orange-600 bg-orange-50 shrink-0">手动扣</Badge>
+                                  {r.status === 'manual_deduct' && (
+                                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-orange-400 text-orange-600 bg-orange-50 shrink-0">调班补差</Badge>
+                                  )}
+                                  {r.status === 'batch_deduct' && (
+                                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-indigo-400 text-indigo-600 bg-indigo-50 shrink-0">集中消课</Badge>
                                   )}
                                 </div>
                               </TableCell>
                               <TableCell>{r.students.class_name || '-'}</TableCell>
                               <TableCell>{format(new Date(r.class_date), 'MM/dd HH:mm', { locale: zhCN })}</TableCell>
                               <TableCell>
-                                <span className={(r as any).status === 'manual_deduct' ? 'text-orange-600 font-medium' : ''}>
+                                <span className={
+                                  r.status === 'manual_deduct'
+                                    ? 'text-orange-600 font-medium'
+                                    : r.status === 'batch_deduct'
+                                      ? 'text-indigo-600 font-medium'
+                                      : ''
+                                }>
                                   {r.hours_consumed}
                                 </span>
                               </TableCell>
                               <TableCell>{r.profiles.full_name}</TableCell>
                               <TableCell className="max-w-[160px]">
-                                {(r as any).status === 'manual_deduct' && (r as any).notes ? (
-                                  <span className="text-xs text-orange-600 block truncate" title={(r as any).notes}>
-                                    📝 {(r as any).notes}
+                                {(r.status === 'manual_deduct' || r.status === 'batch_deduct') && r.notes ? (
+                                  <span
+                                    className={`text-xs block truncate ${r.status === 'batch_deduct' ? 'text-indigo-600' : 'text-orange-600'}`}
+                                    title={r.notes}
+                                  >
+                                    📝 {r.notes}
                                   </span>
                                 ) : r.photo_url ? (
                                   <a href={r.photo_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline text-sm">查看</a>
@@ -1769,14 +1801,45 @@ export default function BossDashboard() {
               <DialogContent className="max-w-md">
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2">
-                    <MinusCircle className="w-5 h-5 text-orange-500" />
+                    <MinusCircle className={`w-5 h-5 ${manualDeductForm.deductType === 'batch_deduct' ? 'text-indigo-500' : 'text-orange-500'}`} />
                     手动扣除课时
                   </DialogTitle>
                   <DialogDescription>
-                    适用于课程转换差价调整（如从旧课程转入新课程时的汇率换算）。操作后课时将立即扣除且会保留在签到记录中，请务必填写备注说明原因。
+                    {manualDeductForm.deductType === 'batch_deduct'
+                      ? '适用于假期课等集中消课场景。该记录会计入教师端的本学期上课次数（每条记录计 1 次）。'
+                      : '适用于调整班级、课程转换时的课时差额补扣。该记录仅扣除课时余额，不计入教师端的上课次数。'}
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4 mt-2">
+                  <div className="space-y-2">
+                    <Label>扣课类型 <span className="text-destructive">*</span></Label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setManualDeductForm({ ...manualDeductForm, deductType: 'manual_deduct' })}
+                        className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                          manualDeductForm.deductType === 'manual_deduct'
+                            ? 'border-orange-500 bg-orange-50 text-orange-900'
+                            : 'border-input hover:bg-muted/50'
+                        }`}
+                      >
+                        <div className="text-sm font-medium">调班补差额</div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5">不计入教师端次数</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setManualDeductForm({ ...manualDeductForm, deductType: 'batch_deduct' })}
+                        className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                          manualDeductForm.deductType === 'batch_deduct'
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-900'
+                            : 'border-input hover:bg-muted/50'
+                        }`}
+                      >
+                        <div className="text-sm font-medium">集中消课</div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5">计入教师端次数</div>
+                      </button>
+                    </div>
+                  </div>
                   <div className="space-y-2">
                     <Label>选择学生 <span className="text-destructive">*</span></Label>
                     <div className="flex gap-2">
@@ -1846,7 +1909,11 @@ export default function BossDashboard() {
                     <Label>备注原因 <span className="text-destructive">*</span></Label>
                     <textarea
                       className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-none"
-                      placeholder="例：从Scratch转Python课程，原1.5课时/节→新2课时/节，本次转换差价共扣除X课时"
+                      placeholder={
+                        manualDeductForm.deductType === 'batch_deduct'
+                          ? '例：2026寒假集中集训课，共消课X课时'
+                          : '例：从Scratch转Python课程，原1课时/节→新1.5课时/节，本次调班补差扣除X课时'
+                      }
                       value={manualDeductForm.notes}
                       onChange={(e) => setManualDeductForm({ ...manualDeductForm, notes: e.target.value })}
                     />
@@ -1873,12 +1940,16 @@ export default function BossDashboard() {
                       取消
                     </Button>
                     <Button
-                      className="flex-1 bg-orange-600 hover:bg-orange-700 text-white"
+                      className={`flex-1 text-white ${
+                        manualDeductForm.deductType === 'batch_deduct'
+                          ? 'bg-indigo-600 hover:bg-indigo-700'
+                          : 'bg-orange-600 hover:bg-orange-700'
+                      }`}
                       onClick={handleManualDeduct}
                       disabled={submitting}
                     >
                       <MinusCircle className="w-4 h-4 mr-2" />
-                      {submitting ? '扣除中...' : '确认扣除'}
+                      {submitting ? '扣除中...' : manualDeductForm.deductType === 'batch_deduct' ? '确认集中消课' : '确认调班补差'}
                     </Button>
                   </div>
                 </div>

@@ -450,6 +450,18 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_student_attendance_counts: {
+        Args: {
+          p_end: string
+          p_start: string
+          p_student_ids: string[]
+        }
+        Returns: {
+          attendance_count: number
+          batch_count: number
+          student_id: string
+        }[]
+      }
       get_user_role: {
         Args: { user_id: string }
         Returns: Database["public"]["Enums"]["user_role"]
